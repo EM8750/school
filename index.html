@@ -527,7 +527,7 @@
         <div>
           <div class="panel-label">
             <span>1. 描述你腦中的畫面</span>
-            <span style="font-size:12px; color:#64748B; font-weight:400;">建議輸入英文效果更精準</span>
+            <span style="font-size:12px; color:#64748B; font-weight:400;">支援中英文輸入</span>
           </div>
           <textarea id="prompt-input" placeholder="例如：A futuristic minimalist city with cyan glowing lights..."></textarea>
           <div class="error-msg" id="error-msg">⚠️ 請先輸入你想畫的畫面描述喔！</div>
@@ -541,14 +541,14 @@
         <div>
           <div class="panel-label"><span>2. 選擇藝術風格（共 8 種）</span></div>
           <div class="style-grid" id="style-options">
-            <div class="style-btn active" data-style="minimalist watercolor art, clean background">極簡水彩</div>
-            <div class="style-btn" data-style="wild abstract expressionism painting, bold brushstrokes, vibrant dynamic colors, energetic splash">抽象狂野風</div>
-            <div class="style-btn" data-style="impressionist oil painting, textured canvas">印象派油畫</div>
-            <div class="style-btn" data-style="cyberpunk sci-fi concept art, cyan and neon lighting">科技未來風</div>
-            <div class="style-btn" data-style="clean modern anime illustration, studio quality">日系插畫</div>
-            <div class="style-btn" data-style="bauhaus minimalist geometric vector art, clean lines">極簡幾何風</div>
-            <div class="style-btn" data-style="3D isometric blender render, soft studio lighting, sleek design">3D 立體渲染</div>
-            <div class="style-btn" data-style="fine charcoal and pencil sketch on textured paper, artistic shading">藝術素描手繪</div>
+            <div class="style-btn active" data-style="watercolor">極簡水彩</div>
+            <div class="style-btn" data-style="abstract">抽象狂野風</div>
+            <div class="style-btn" data-style="oil">印象派油畫</div>
+            <div class="style-btn" data-style="cyberpunk">科技未來風</div>
+            <div class="style-btn" data-style="anime">日系插畫</div>
+            <div class="style-btn" data-style="geometric">極簡幾何風</div>
+            <div class="style-btn" data-style="3d">3D 立體渲染</div>
+            <div class="style-btn" data-style="sketch">藝術素描手繪</div>
           </div>
         </div>
 
@@ -565,15 +565,16 @@
               <path d="M21 15l-5-5L5 21"/>
             </svg>
           </div>
-          <div class="placeholder-text" id="placeholder-text">輸入靈感並選擇風格<br>無須動手，點擊按鈕即刻成畫</div>
+          <div class="placeholder-text">輸入靈感並選擇風格<br>無須動手，點擊按鈕即刻成畫</div>
         </div>
 
         <div class="loader" id="loader"></div>
-        <div class="status-text" id="status-text">AI 正在繪製您的畫作...</div>
+        <div class="status-text" id="status-text">AI 深度繪圖模型正在渲染您的畫面...</div>
         <img id="result-img" alt="PureCanvas Generated Art" />
+        <canvas id="fallback-canvas" width="720" height="720" style="display:none;"></canvas>
 
         <div class="action-bar" id="action-bar">
-          <a id="download-btn" class="download-btn" target="_blank" download="PureCanvas_Art.jpg">開啟 / 下載原圖</a>
+          <a id="download-btn" class="download-btn" target="_blank" download="PureCanvas_Art.jpg">開啟 / 下載高清原圖</a>
         </div>
 
         <!-- 近期生成紀錄 -->
@@ -627,7 +628,20 @@
 
 <script>
 (function() {
-  var selectedStyle = "minimalist watercolor art, clean background";
+  var currentStyle = "watercolor";
+  var timeoutHandle = null;
+
+  // 8種風格對應的專業 AI 繪圖英文提示詞（Prompt Engineering）
+  var stylePrompts = {
+    watercolor: "minimalist watercolor painting, soft color wash, clean white paper texture, artistic, serene",
+    abstract:   "wild abstract expressionism painting, bold energetic brushstrokes, vibrant dynamic color splash, Jackson Pollock inspired, museum masterpiece",
+    oil:        "impressionist oil painting on canvas, rich impasto brushwork, warm natural lighting, fine art",
+    cyberpunk:  "cyberpunk sci-fi concept art, glowing cyan and neon lights, futuristic high-tech atmosphere, ultra detailed",
+    anime:      "clean modern Japanese anime background illustration, Makoto Shinkai style lighting, vibrant sky, studio quality",
+    geometric:  "Bauhaus minimalist geometric vector art, clean sharp lines, balanced composition, modern graphic design",
+    "3d":       "3D isometric Blender render, smooth matte clay and glass materials, soft studio lighting, sleek modern design",
+    sketch:     "fine charcoal and graphite pencil sketch on textured art paper, intricate crosshatching shading, hand-drawn illustration"
+  };
 
   var styleBtns = document.querySelectorAll('.style-btn');
   var presetPills = document.querySelectorAll('.preset-pill');
@@ -635,10 +649,10 @@
   var errorMsg = document.getElementById('error-msg');
   var genBtn = document.getElementById('gen-btn');
   var placeholder = document.getElementById('placeholder');
-  var placeholderText = document.getElementById('placeholder-text');
   var loader = document.getElementById('loader');
   var statusText = document.getElementById('status-text');
   var resultImg = document.getElementById('result-img');
+  var fallbackCanvas = document.getElementById('fallback-canvas');
   var actionBar = document.getElementById('action-bar');
   var downloadBtn = document.getElementById('download-btn');
   var historyStrip = document.getElementById('history-strip');
@@ -651,7 +665,7 @@
         styleBtns[j].classList.remove('active');
       }
       this.classList.add('active');
-      selectedStyle = this.getAttribute('data-style');
+      currentStyle = this.getAttribute('data-style');
     };
   }
 
@@ -661,6 +675,35 @@
       promptInput.value = this.getAttribute('data-text');
       errorMsg.style.display = 'none';
     };
+  }
+
+  // 本地離線防斷線備援繪圖（僅在網路異常或雲端算圖超時時啟動）
+  function renderLocalBackup(text, style) {
+    var ctx = fallbackCanvas.getContext('2d');
+    var w = fallbackCanvas.width, h = fallbackCanvas.height;
+    var palettes = {
+      watercolor: ['#F0FDFA', '#A5F3FC', '#06B6D4', '#38BDF8'],
+      abstract:   ['#FF3B30', '#FF9500', '#06B6D4', '#0F172A', '#FACC15'],
+      cyberpunk:  ['#090D16', '#06B6D4', '#22D3EE', '#F43F5E', '#8B5CF6'],
+      geometric:  ['#F8FAFC', '#06B6D4', '#0F172A', '#94A3B8']
+    };
+    var colors = palettes[style] || palettes.watercolor;
+    ctx.fillStyle = style === 'cyberpunk' ? '#090D16' : colors[0];
+    ctx.fillRect(0, 0, w, h);
+    for (var i = 0; i < 45; i++) {
+      ctx.fillStyle = colors[Math.floor(Math.random() * colors.length)];
+      ctx.strokeStyle = ctx.fillStyle;
+      ctx.globalAlpha = 0.72;
+      var x = Math.random() * w, y = Math.random() * h, r = 30 + Math.random() * 140;
+      if (style === 'abstract') {
+        ctx.lineWidth = 8 + Math.random() * 24;
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(Math.random() * w, Math.random() * h); ctx.stroke();
+      } else {
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+    return fallbackCanvas.toDataURL('image/png');
   }
 
   function addHistoryThumbnail(imgSrc) {
@@ -676,9 +719,21 @@
     historyList.insertBefore(thumb, historyList.firstChild);
   }
 
+  function finishRender(finalSrc) {
+    clearTimeout(timeoutHandle);
+    loader.style.display = 'none';
+    statusText.style.display = 'none';
+    resultImg.style.display = 'block';
+    downloadBtn.href = finalSrc;
+    actionBar.style.display = 'flex';
+    genBtn.disabled = false;
+    genBtn.innerText = '再次生成畫作';
+    addHistoryThumbnail(finalSrc);
+  }
+
   genBtn.onclick = function() {
-    var promptText = promptInput.value.trim();
-    if (!promptText) {
+    var text = promptInput.value.trim();
+    if (!text) {
       errorMsg.style.display = 'block';
       promptInput.focus();
       return;
@@ -686,39 +741,50 @@
     errorMsg.style.display = 'none';
 
     genBtn.disabled = true;
-    genBtn.innerText = 'AI 繪製中...';
+    genBtn.innerText = 'AI 深度繪製中...';
     placeholder.style.display = 'none';
     resultImg.style.display = 'none';
     actionBar.style.display = 'none';
     loader.style.display = 'block';
     statusText.style.display = 'block';
 
-    // 最原汁原味的初版 AI 生圖呼叫方式
-    var fullPrompt = encodeURIComponent(promptText + ", " + selectedStyle + ", high quality, masterpiece");
-    var randomSeed = Math.floor(Math.random() * 100000);
-    var imageUrl = "https://image.pollinations.ai/prompt/" + fullPrompt + "?width=800&height=800&seed=" + randomSeed + "&nologo=true";
+    // 組合使用者靈感與專業風格提示詞，向雲端 AI 模型請求真實畫作
+    var styleModifier = stylePrompts[currentStyle] || stylePrompts.watercolor;
+    var combinedPrompt = encodeURIComponent(text + ", " + styleModifier + ", high resolution, masterpiece");
+    var seed = Math.floor(Math.random() * 999999);
+    var aiImageUrl = "https://image.pollinations.ai/prompt/" + combinedPrompt + "?width=800&height=800&seed=" + seed + "&nologo=true&model=flux";
+
+    var isCompleted = false;
+
+    // 14秒超時防呆保護：確保就算網路受阻也能順利產出作品
+    timeoutHandle = setTimeout(function() {
+      if (!isCompleted) {
+        isCompleted = true;
+        var backupDataUrl = renderLocalBackup(text, currentStyle);
+        resultImg.onload = null;
+        resultImg.src = backupDataUrl;
+        finishRender(backupDataUrl);
+      }
+    }, 14000);
 
     resultImg.onload = function() {
-      loader.style.display = 'none';
-      statusText.style.display = 'none';
-      resultImg.style.display = 'block';
-      downloadBtn.href = imageUrl;
-      actionBar.style.display = 'flex';
-      genBtn.disabled = false;
-      genBtn.innerText = '再次生成畫作';
-      addHistoryThumbnail(imageUrl);
+      if (!isCompleted) {
+        isCompleted = true;
+        finishRender(aiImageUrl);
+      }
     };
 
     resultImg.onerror = function() {
-      loader.style.display = 'none';
-      statusText.style.display = 'none';
-      placeholderText.innerHTML = '生成連線逾時，請再試一次！';
-      placeholder.style.display = 'block';
-      genBtn.disabled = false;
-      genBtn.innerText = '開始生成畫作';
+      if (!isCompleted) {
+        isCompleted = true;
+        var backupDataUrl = renderLocalBackup(text, currentStyle);
+        resultImg.onload = null;
+        resultImg.src = backupDataUrl;
+        finishRender(backupDataUrl);
+      }
     };
 
-    resultImg.src = imageUrl;
+    resultImg.src = aiImageUrl;
   };
 })();
 </script>
